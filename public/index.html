@@ -4,22 +4,181 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>TONED</title>
+  <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
   <style>
-    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 2rem; background: #0f1115; color: #f3f4f6; }
-    .card { max-width: 640px; margin: 0 auto; background: #181b22; border: 1px solid #2a2f3a; border-radius: 12px; padding: 1.5rem; }
-    .brand { display: flex; align-items: center; gap: 0.75rem; margin-bottom: 1rem; }
-    .mark { width: 36px; height: 36px; border-radius: 8px; background: #ff6a00; display: grid; place-items: center; font-weight: 800; color: #fff; }
-    code { background: #111318; padding: 0.15rem 0.4rem; border-radius: 4px; }
+    body { font-family: system-ui, -apple-system, sans-serif; margin: 0; padding: 1.5rem; background: #0f1115; color: #f3f4f6; }
+    .wrap { max-width: 820px; margin: 0 auto; display: grid; gap: 1rem; }
+    .card { background: #181b22; border: 1px solid #2a2f3a; border-radius: 12px; padding: 1.25rem; }
+    .row { display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center; }
+    input, textarea, select, button { border-radius: 8px; border: 1px solid #343b49; padding: 0.6rem 0.8rem; font: inherit; }
+    input, textarea, select { background: #101318; color: #f3f4f6; flex: 1; min-width: 180px; }
+    button { background: #ff6a00; color: #fff; border: none; font-weight: 600; cursor: pointer; }
+    button.secondary { background: #262c38; }
+    pre { white-space: pre-wrap; background: #101318; padding: 1rem; border-radius: 8px; border: 1px solid #262c38; }
   </style>
 </head>
 <body>
-  <div class="card">
-    <div class="brand">
-      <div class="mark">T</div>
-      <h1 style="margin:0;font-size:1.4rem;">TONED</h1>
+  <div class="wrap">
+    <div class="card">
+      <h1 style="margin:0 0 0.5rem;">TONED</h1>
+      <div id="auth-box" class="row">
+        <input id="email" type="email" placeholder="you@example.com" />
+        <button id="send-link">Send Magic Link</button>
+      </div>
+      <div id="user-bar" class="row" style="display:none;">
+        <span id="user-email"></span>
+        <button id="sign-out" class="secondary">Sign out</button>
+      </div>
+      <p id="status" style="color:#9ca3af;margin:0.5rem 0 0;"></p>
     </div>
-    <p>Starter shell ready for Supabase (<code>https://xmixrymuvgfyqptfbuma.supabase.co</code>) and Cloudflare Worker API routes.</p>
-    <p>Test <code>/api/health</code> after deploying with <code>npx wrangler deploy</code>.</p>
+
+    <div class="card" id="app-box" style="display:none;">
+      <div class="row" style="margin-bottom:1rem;">
+        <button class="secondary" data-tab="solo">Solo AI</button>
+        <button class="secondary" data-tab="client">My Plan</button>
+        <button class="secondary" data-tab="coach">Coach Publish</button>
+      </div>
+
+      <div id="tab-solo">
+        <h3>Solo AI Meal & Training Generator</h3>
+        <div class="row" style="margin-bottom:0.5rem;">
+          <input id="goal" placeholder="Goal (e.g. lean cut, 4x/wk)" />
+          <input id="notes" placeholder="Diet notes / injuries" />
+          <button id="gen-plan">Generate</button>
+        </div>
+        <pre id="ai-output">No plan generated yet.</pre>
+      </div>
+
+      <div id="tab-client" style="display:none;">
+        <h3>Latest Published Plan</h3>
+        <button id="load-plan" class="secondary">Refresh Plan</button>
+        <pre id="client-plan">Sign in to load plans.</pre>
+      </div>
+
+      <div id="tab-coach" style="display:none;">
+        <h3>Publish Plan to Client</h3>
+        <div class="row" style="margin-bottom:0.5rem;">
+          <input id="client-id" placeholder="Client Profile UUID" />
+          <input id="kcal" type="number" placeholder="kcal" style="max-width:120px;" />
+          <input id="protein" type="number" placeholder="protein g" style="max-width:120px;" />
+        </div>
+        <textarea id="diet-text" rows="4" placeholder="Diet & training notes..."></textarea>
+        <div class="row" style="margin-top:0.5rem;">
+          <button id="publish-plan">Save to Supabase</button>
+          <button id="email-plan" class="secondary">Send via n8n</button>
+        </div>
+      </div>
+    </div>
   </div>
+
+  <script>
+    const SUPABASE_URL = "https://xmixrymuvgfyqptfbuma.supabase.co";
+    const SUPABASE_ANON_KEY = "PASTE_YOUR_ANON_OR_PUBLISHABLE_KEY_HERE";
+    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+    const statusEl = document.getElementById("status");
+    let currentSession = null;
+
+    async function refreshAuth() {
+      const { data } = await sb.auth.getSession();
+      currentSession = data.session;
+      const loggedIn = Boolean(currentSession);
+      document.getElementById("auth-box").style.display = loggedIn ? "none" : "flex";
+      document.getElementById("user-bar").style.display = loggedIn ? "flex" : "none";
+      document.getElementById("app-box").style.display = loggedIn ? "block" : "none";
+      if (loggedIn) {
+        document.getElementById("user-email").textContent = currentSession.user.email;
+        await sb.from("profiles").upsert({
+          id: currentSession.user.id,
+          email: currentSession.user.email,
+          full_name: currentSession.user.email.split("@")[0]
+        }, { onConflict: "id" });
+      }
+    }
+
+    document.getElementById("send-link").onclick = async () => {
+      const email = document.getElementById("email").value.trim();
+      const { error } = await sb.auth.signInWithOtp({
+        email,
+        options: { emailRedirectTo: window.location.origin }
+      });
+      statusEl.textContent = error ? error.message : "Magic link sent. Check your inbox.";
+    };
+
+    document.getElementById("sign-out").onclick = async () => {
+      await sb.auth.signOut();
+      refreshAuth();
+    };
+
+    document.querySelectorAll("[data-tab]").forEach((btn) => {
+      btn.onclick = () => {
+        ["solo", "client", "coach"].forEach((t) => {
+          document.getElementById("tab-" + t).style.display = t === btn.dataset.tab ? "block" : "none";
+        });
+      };
+    });
+
+    document.getElementById("gen-plan").onclick = async () => {
+      statusEl.textContent = "Generating...";
+      const res = await fetch("/api/ai/plan", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${currentSession.access_token}`
+        },
+        body: JSON.stringify({
+          goal: document.getElementById("goal").value,
+          notes: document.getElementById("notes").value
+        })
+      });
+      const data = await res.json();
+      document.getElementById("ai-output").textContent = data.plan || data.error || "Failed";
+      statusEl.textContent = res.ok ? "Plan ready." : "Error generating plan.";
+    };
+
+    document.getElementById("load-plan").onclick = async () => {
+      const { data, error } = await sb
+        .from("plans")
+        .select("*")
+        .eq("client_id", currentSession.user.id)
+        .order("published_at", { ascending: false })
+        .limit(1);
+      document.getElementById("client-plan").textContent = error
+        ? error.message
+        : JSON.stringify(data?.[0] || "No plan yet", null, 2);
+    };
+
+    document.getElementById("publish-plan").onclick = async () => {
+      const client_id = document.getElementById("client-id").value.trim();
+      const kcal = Number(document.getElementById("kcal").value) || null;
+      const protein_g = Number(document.getElementById("protein").value) || null;
+      const diet_text = document.getElementById("diet-text").value;
+      const { error } = await sb.from("plans").insert({
+        client_id,
+        coach_id: currentSession.user.id,
+        kcal,
+        protein_g,
+        diet_text
+      });
+      statusEl.textContent = error ? error.message : "Plan saved to Supabase.";
+    };
+
+    document.getElementById("email-plan").onclick = async () => {
+      const res = await fetch("/api/plans/email", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${currentSession.access_token}`
+        },
+        body: JSON.stringify({
+          client_id: document.getElementById("client-id").value.trim(),
+          diet_text: document.getElementById("diet-text").value
+        })
+      });
+      statusEl.textContent = res.ok ? "Sent to n8n." : "n8n dispatch failed.";
+    };
+
+    sb.auth.onAuthStateChange(refreshAuth);
+    refreshAuth();
+  </script>
 </body>
 </html>
