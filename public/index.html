@@ -191,4 +191,167 @@
         </div>
       </div>
 
-      <div id="app-status" class="
+      <div id="app-status" class="status"></div>
+    </main>
+  </div>
+
+  <script>
+    const SUPABASE_URL = "https://xmixrymuvgfyqptfbuma.supabase.co";
+    const SUPABASE_ANON_KEY = "sb_publishable_N_NKsU-u5LlEn0KUMQIT8Q_WnFW3HhY";
+    const sb = window.supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    let mode = "signin";
+    let session = null;
+
+    const authStatus = document.getElementById("auth-status");
+    const appStatus = document.getElementById("app-status");
+
+    function setStatus(el, msg, kind = "") {
+      el.textContent = msg;
+      el.className = "status " + kind;
+    }
+
+    function setMode(nextMode) {
+      mode = nextMode;
+      const isSignup = mode === "signup";
+      document.getElementById("mode-signin").classList.toggle("active", !isSignup);
+      document.getElementById("mode-signup").classList.toggle("active", isSignup);
+      document.getElementById("signup-fields").style.display = isSignup ? "block" : "none";
+      document.getElementById("password").setAttribute("autocomplete", isSignup ? "new-password" : "current-password");
+      document.getElementById("auth-submit").textContent = isSignup ? "Create Account" : "Sign In";
+      setStatus(authStatus, "");
+    }
+
+    document.getElementById("mode-signin").onclick = () => setMode("signin");
+    document.getElementById("mode-signup").onclick = () => setMode("signup");
+
+    async function refreshSession() {
+      const { data } = await sb.auth.getSession();
+      session = data.session;
+      const loggedIn = Boolean(session);
+
+      document.getElementById("auth-view").style.display = loggedIn ? "none" : "block";
+      document.getElementById("app-view").style.display = loggedIn ? "block" : "none";
+      document.getElementById("user-bar").style.display = loggedIn ? "flex" : "none";
+
+      if (loggedIn) {
+        const meta = session.user.user_metadata || {};
+        document.getElementById("user-meta").textContent =
+          `${session.user.email} · ${(meta.role || "solo").toUpperCase()}`;
+        await sb.from("profiles").upsert({
+          id: session.user.id,
+          email: session.user.email,
+          full_name: meta.full_name || session.user.email.split("@")[0],
+          role: meta.role || "solo"
+        }, { onConflict: "id" });
+      }
+    }
+
+    document.getElementById("auth-form").onsubmit = async (e) => {
+      e.preventDefault();
+      const email = document.getElementById("email").value.trim();
+      const password = document.getElementById("password").value;
+
+      if (mode === "signup") {
+        const full_name = document.getElementById("full-name").value.trim() || email.split("@")[0];
+        const role = document.getElementById("role").value;
+        const { data, error } = await sb.auth.signUp({
+          email,
+          password,
+          options: { data: { full_name, role } }
+        });
+        if (error) return setStatus(authStatus, error.message, "err");
+        if (data.session) {
+          setStatus(authStatus, "Account created and signed in.", "ok");
+          refreshSession();
+        } else {
+          setStatus(authStatus, "Account created. Check your email if confirmation is enabled, then sign in.", "ok");
+        }
+      } else {
+        const { error } = await sb.auth.signInWithPassword({ email, password });
+        if (error) return setStatus(authStatus, error.message, "err");
+        setStatus(authStatus, "Signed in.", "ok");
+        refreshSession();
+      }
+    };
+
+    document.getElementById("sign-out").onclick = async () => {
+      await sb.auth.signOut();
+      refreshSession();
+    };
+
+    document.querySelectorAll(".tab").forEach((btn) => {
+      btn.onclick = () => {
+        document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
+        btn.classList.add("active");
+        ["solo", "client", "coach"].forEach((t) => {
+          document.getElementById("tab-" + t).style.display = t === btn.dataset.tab ? "block" : "none";
+        });
+      };
+    });
+
+    document.getElementById("gen-plan").onclick = async () => {
+      setStatus(appStatus, "Generating plan...");
+      const res = await fetch("/api/ai/plan", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({
+          goal: document.getElementById("goal").value,
+          notes: document.getElementById("notes").value
+        })
+      });
+      const data = await res.json();
+      document.getElementById("ai-output").textContent = data.plan || data.error || "Failed";
+      setStatus(appStatus, res.ok ? "Plan generated." : (data.error || "Failed"), res.ok ? "ok" : "err");
+    };
+
+    document.getElementById("load-plan").onclick = async () => {
+      const { data, error } = await sb
+        .from("plans")
+        .select("*")
+        .eq("client_id", session.user.id)
+        .order("published_at", { ascending: false })
+        .limit(1);
+      document.getElementById("client-plan").textContent = error
+        ? error.message
+        : JSON.stringify(data?.[0] || "No plan published yet.", null, 2);
+    };
+
+    document.getElementById("publish-plan").onclick = async () => {
+      const client_id = document.getElementById("client-id").value.trim();
+      const kcal = Number(document.getElementById("kcal").value) || null;
+      const protein_g = Number(document.getElementById("protein").value) || null;
+      const diet_text = document.getElementById("diet-text").value;
+      const { error } = await sb.from("plans").insert({
+        client_id,
+        coach_id: session.user.id,
+        kcal,
+        protein_g,
+        diet_text
+      });
+      setStatus(appStatus, error ? error.message : "Plan saved to Supabase.", error ? "err" : "ok");
+    };
+
+    document.getElementById("email-plan").onclick = async () => {
+      const res = await fetch("/api/plans/email", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${session.access_token}`
+        },
+        body: JSON.stringify({
+          client_id: document.getElementById("client-id").value.trim(),
+          diet_text: document.getElementById("diet-text").value
+        })
+      });
+      setStatus(appStatus, res.ok ? "Dispatched to n8n." : "n8n dispatch failed.", res.ok ? "ok" : "err");
+    };
+
+    sb.auth.onAuthStateChange(refreshSession);
+    refreshSession();
+  </script>
+</body>
+</html>
